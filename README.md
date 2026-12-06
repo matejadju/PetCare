@@ -1,4 +1,3 @@
-
 # PetCare
 
 PetCare is a microservices-based web application for pet care management, veterinary appointments and health records. The application connects pet owners and veterinarians and provides a central platform for managing pets, appointments, vaccinations, medications and medical history.
@@ -132,17 +131,17 @@ PetCare/
 ├── frontend-api/
 ├── frontend/
 ├── docs/
+├── docker-compose.yml
+├── .env.example
 ├── .gitignore
-├── README.md
-├── start.ps1
-└── stop.ps1
+└── README.md
 ```
 
-Each service contains its own implementation, dependencies, configuration and Docker Compose file.
+Each application component contains its own implementation, dependencies and Dockerfile. The root `docker-compose.yml` builds and orchestrates all seven application components and their five PostgreSQL databases. The root `.env.example` provides the configuration template for Docker Compose.
 
 ## Docker Infrastructure
 
-The complete application consists of 12 Docker containers.
+The complete application consists of 12 Docker containers managed by a single Docker Compose project named `petcare`. Each application image is built from the Dockerfile in its respective directory. Database containers use the official PostgreSQL Alpine images (version 16 for User and Pet, version 17 for Veterinarian, Appointment and Health).
 
 | Container | Host Port |
 |---|---:|
@@ -161,7 +160,7 @@ The complete application consists of 12 Docker containers.
 
 All backend services communicate through the shared Docker network named `petcare-network`.
 
-Each database uses a separate service-specific network and a persistent Docker volume. Database information is preserved when containers are stopped or restarted.
+Each database uses a separate service-specific network and a persistent Docker volume. The shared network and five database volumes are external resources, created once before the first startup. Compose creates the service-specific networks automatically. Database information is preserved when containers are stopped, restarted or recreated, provided the same volumes are reused.
 
 The frontend uses a multi-stage Docker build. The React application is built using Node.js and served using Nginx.
 
@@ -191,98 +190,123 @@ cd PetCare
 
 ### 2. Configure Environment Variables
 
-Each application component contains an `.env.example` file.
-
-Create local environment files using PowerShell:
+From the project root, create a local `.env` file using the provided template:
 
 ```powershell
-$services = @(
-    "user-service",
-    "pet-service",
-    "veterinarian-service",
-    "appointment-service",
-    "health-service",
-    "frontend-api",
-    "frontend"
-)
-
-foreach ($service in $services) {
-    if (-not (Test-Path "$service/.env")) {
-        Copy-Item "$service/.env.example" "$service/.env"
-    }
-}
+Copy-Item .env.example .env
 ```
 
-Update the environment files with appropriate configuration values.
+If `.env` already exists, keep it and update its values instead of overwriting it. Set the following variables:
 
-Important configuration requirements:
+| Variable | Purpose | Default / required value |
+|---|---|---|
+| `USER_DB_PASSWORD` | User database password | Required |
+| `PET_DB_PASSWORD` | Pet database password | Required |
+| `VET_DB_PASSWORD` | Veterinarian database password | Required |
+| `APPOINTMENT_DB_PASSWORD` | Appointment database password | Required |
+| `HEALTH_DB_PASSWORD` | Health database password | Required |
+| `JWT_SECRET` | Shared HS256 signing and verification secret | Required |
+| `JWT_ISSUER` | JWT issuer | `petcare-user-service` |
+| `JWT_AUDIENCE` | JWT audience | `petcare-api` |
+| `JWT_EXPIRES_IN` | Token lifetime | `1h` |
+| `USER_DB_DATA_VOLUME` | User database volume name | `user-service_user_db_data` |
+| `PET_DB_DATA_VOLUME` | Pet database volume name | `pet-service_pet_db_data` |
 
-- Configure database passwords for each microservice.
-- Use the same JWT secret across all backend services that validate tokens.
-- Use consistent JWT issuer and audience values.
-- Keep environment files private.
-- Do not commit passwords, tokens or other sensitive information.
+For a new installation, choose separate strong database passwords and a cryptographically random JWT secret of at least 32 bytes. Alphanumeric database passwords avoid escaping issues in the database connection strings. The central Compose configuration passes the shared JWT settings to the backend services and configures their internal service URLs.
 
-The `.env` files are excluded from Git. The `.env.example` files provide configuration templates.
+When reusing existing database volumes, retain the original database passwords and volume names. Changing an environment variable does not change the password of an existing PostgreSQL user automatically.
 
-### 3. Start the Application
+Keep `.env` private and never commit passwords, tokens or other secrets. The `.env.example` file is a configuration template and should not contain actual secrets. Component-specific environment files may still be used for development outside Docker; they are not required for the central Docker Compose startup.
 
-Make sure Docker Desktop is running.
+### 3. Initialize External Docker Resources
 
-From the root directory, execute:
+Make sure Docker Desktop is running. On a new installation, create the shared network and database volumes once:
 
 ```powershell
-.\start.ps1
+docker network create petcare-network
+
+docker volume create user-service_user_db_data
+docker volume create pet-service_pet_db_data
+docker volume create petcare_veterinarian_data
+docker volume create petcare_appointment_data
+docker volume create petcare-health-data
 ```
 
-The startup script:
+If the network already exists, skip its creation. If custom values are configured for `USER_DB_DATA_VOLUME` or `PET_DB_DATA_VOLUME`, use those names instead of the corresponding defaults. Existing named volumes can be reused without recreating them.
 
-- Checks Docker availability.
-- Validates Docker Compose configurations.
-- Checks required environment files.
-- Creates the shared Docker network if necessary.
-- Creates the required external health database volume if necessary.
-- Builds Docker images.
-- Starts all application containers.
-- Waits for configured container healthchecks.
-
-If PowerShell prevents script execution, allow execution for the current session:
+Check the available resources with:
 
 ```powershell
-Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
+docker network ls
+docker volume ls
 ```
 
-Then execute the startup script again.
+The shared network and the database volumes must exist before Compose starts because they are declared as external resources.
 
-### 4. Access the Application
+### 4. Start the Application
 
-Open the following address in a web browser:
-
-```text
-http://localhost:5173
-```
-
-Frontend API:
-
-```text
-http://localhost:8000
-```
-
-### 5. Stop the Application
+Run the following commands from the project root:
 
 ```powershell
-.\stop.ps1
+docker compose config --quiet
+docker compose up -d --build
 ```
 
-The script stops all application containers without deleting database volumes.
+Docker Compose builds the application images from their respective Dockerfiles, starts the databases and application containers, and applies the configured startup dependencies and healthchecks. User Service and Pet Service apply their existing Prisma database migrations during startup.
 
-Do not use `docker compose down -v` unless permanent deletion of the associated database volumes is intended.
+Check container status and logs:
+
+```powershell
+docker compose ps -a
+docker compose logs -f
+```
+
+All 12 containers should be running. The 10 containers with configured healthchecks should become healthy; Veterinarian Service and Appointment Service do not currently define dedicated healthchecks. Press `Ctrl+C` to exit the log view without stopping the containers.
+
+### 5. Access the Application
+
+| Component | URL |
+|---|---|
+| React frontend | http://localhost:5173 |
+| Frontend API | http://localhost:8000 |
+| User Service Swagger UI | http://localhost:8001/docs/ |
+| Pet Service Swagger UI | http://localhost:8002/docs/ |
+
+The User and Pet services also expose their OpenAPI specifications at `/openapi.json` and `/openapi.yaml` on their respective ports.
+
+### 6. Stop or Restart the Application
+
+Stop all containers without removing them:
+
+```powershell
+docker compose stop
+```
+
+Start the existing containers again:
+
+```powershell
+docker compose up -d
+```
+
+Remove the containers and Compose-managed networks while retaining the external network and database volumes:
+
+```powershell
+docker compose down
+```
+
+Use `docker compose up -d --build` after changing application code or Dockerfiles. Do not remove the external database volumes unless permanent deletion of the stored data is intended.
 
 ## Local Development
 
 The frontend and Frontend API can also run outside Docker while the backend microservices remain containerized.
 
-Stop the corresponding Docker frontend containers before starting local development servers to avoid port conflicts.
+From the project root, stop the Docker frontend and Frontend API containers before starting local development servers to avoid port conflicts:
+
+```powershell
+docker compose stop frontend frontend-api
+```
+
+Run the following development commands in separate terminals, starting from the project root. Create component-specific `.env` files from the corresponding templates if needed.
 
 ### Frontend API
 
@@ -463,7 +487,7 @@ The following functionality was tested during development:
 - Docker network connectivity.
 - Nginx reverse proxy integration.
 - Persistent database storage.
-- Central startup and shutdown scripts.
+- Central Docker Compose startup and application functionality after migration from individual Compose files.
 
 ### Frontend Validation
 
@@ -486,7 +510,9 @@ At the time of development testing, npm audit reported zero known vulnerabilitie
 ### Docker Status
 
 ```powershell
-docker ps --filter "name=petcare-"
+docker compose config --quiet
+docker compose config --services
+docker compose ps -a
 ```
 
 ### Health Checks
@@ -494,6 +520,8 @@ docker ps --filter "name=petcare-"
 ```powershell
 Invoke-RestMethod http://localhost:5173/health
 Invoke-RestMethod http://localhost:8000/health
+Invoke-RestMethod http://localhost:8001/health
+Invoke-RestMethod http://localhost:8002/health
 Invoke-RestMethod http://localhost:8005/
 ```
 
@@ -510,6 +538,7 @@ Docker healthchecks are configured for the databases, User Service, Pet Service,
 - Extend automated unit and integration testing.
 - Implement appointment reminders and notifications.
 - Configure automated CI/CD pipelines.
+- Simplify first-time provisioning of external Docker network and database volumes.
 
 ## Team Responsibilities
 

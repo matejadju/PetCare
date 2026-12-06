@@ -1,0 +1,364 @@
+# PetCare central Docker Compose
+name: petcare
+services:
+  user-db:
+    image: postgres:16-alpine
+    container_name: petcare-user-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: petcare_users
+      POSTGRES_USER: petcare_user
+      POSTGRES_PASSWORD: ${USER_DB_PASSWORD:?POSTGRES_PASSWORD is required}
+    ports:
+    - 127.0.0.1:5433:5432
+    volumes:
+    - user_db_data:/var/lib/postgresql/data
+    healthcheck:
+      test:
+      - CMD-SHELL
+      - pg_isready -U petcare_user -d petcare_users
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    networks:
+    - user-db-network
+  user-service:
+    build:
+      context: ./user-service
+      dockerfile: Dockerfile
+    image: petcare-user-service:1.0.0
+    container_name: petcare-user-service
+    restart: unless-stopped
+    ports:
+    - 8001:8001
+    environment:
+      PORT: 8001
+      NODE_ENV: production
+      DATABASE_URL: postgresql://petcare_user:${USER_DB_PASSWORD}@user-db:5432/petcare_users?schema=public
+      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET is required}
+      JWT_ISSUER: ${JWT_ISSUER:-petcare-user-service}
+      JWT_AUDIENCE: ${JWT_AUDIENCE:-petcare-api}
+      JWT_EXPIRES_IN: ${JWT_EXPIRES_IN:-1h}
+      APPOINTMENT_SERVICE_URL: http://appointment-service:8004
+      APPOINTMENT_SERVICE_TIMEOUT_MS: 5000
+    depends_on:
+      user-db:
+        condition: service_healthy
+    command:
+    - sh
+    - -c
+    - npx prisma migrate deploy && exec node src/server.js
+    healthcheck:
+      test:
+      - CMD
+      - node
+      - -e
+      - 'fetch(''http://localhost:8001/health'').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))'
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    networks:
+    - petcare-network
+    - user-db-network
+  pet-db:
+    image: postgres:16-alpine
+    container_name: petcare-pet-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: petcare_pets
+      POSTGRES_USER: petcare_pet
+      POSTGRES_PASSWORD: ${PET_DB_PASSWORD:?POSTGRES_PASSWORD is required}
+    ports:
+    - 127.0.0.1:5434:5432
+    volumes:
+    - pet_db_data:/var/lib/postgresql/data
+    healthcheck:
+      test:
+      - CMD-SHELL
+      - pg_isready -U petcare_pet -d petcare_pets
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    networks:
+    - pet-db-network
+  pet-service:
+    build:
+      context: ./pet-service
+      dockerfile: Dockerfile
+    image: petcare-pet-service:1.0.0
+    container_name: petcare-pet-service
+    restart: unless-stopped
+    ports:
+    - 8002:8002
+    environment:
+      PORT: 8002
+      NODE_ENV: production
+      DATABASE_URL: postgresql://petcare_pet:${PET_DB_PASSWORD}@pet-db:5432/petcare_pets?schema=public
+      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET is required}
+      JWT_ISSUER: ${JWT_ISSUER:-petcare-user-service}
+      JWT_AUDIENCE: ${JWT_AUDIENCE:-petcare-api}
+      USER_SERVICE_URL: http://user-service:8001
+      APPOINTMENT_SERVICE_URL: http://appointment-service:8004
+      APPOINTMENT_SERVICE_TIMEOUT_MS: 5000
+    depends_on:
+      pet-db:
+        condition: service_healthy
+    command:
+    - sh
+    - -c
+    - npx prisma migrate deploy && exec node src/server.js
+    healthcheck:
+      test:
+      - CMD
+      - node
+      - -e
+      - 'fetch(''http://localhost:8002/health'').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))'
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    networks:
+    - petcare-network
+    - pet-db-network
+  veterinarian-db:
+    image: postgres:17-alpine
+    container_name: petcare-veterinarian-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: veterinarian_db
+      POSTGRES_USER: petcare
+      POSTGRES_PASSWORD: ${VET_DB_PASSWORD:?VET_DB_PASSWORD is required}
+    ports:
+    - 127.0.0.1:5436:5432
+    volumes:
+    - veterinarian_data:/var/lib/postgresql/data
+    healthcheck:
+      test:
+      - CMD-SHELL
+      - pg_isready -U petcare -d veterinarian_db
+      interval: 5s
+      timeout: 5s
+      retries: 5
+    networks:
+    - veterinarian-db-network
+  veterinarian-service:
+    build:
+      context: ./veterinarian-service
+      dockerfile: Dockerfile
+    container_name: petcare-veterinarian-service
+    restart: unless-stopped
+    ports:
+    - 127.0.0.1:8003:8003
+    environment:
+      ASPNETCORE_ENVIRONMENT: Production
+      ConnectionStrings__DefaultConnection: Host=veterinarian-db;Port=5432;Database=veterinarian_db;Username=petcare;Password=${VET_DB_PASSWORD:?VET_DB_PASSWORD
+        is required}
+      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET is required}
+      JWT_ISSUER: ${JWT_ISSUER:-petcare-user-service}
+      JWT_AUDIENCE: ${JWT_AUDIENCE:-petcare-api}
+      Services__UserService: http://user-service:8001
+    networks:
+    - veterinarian-db-network
+    - petcare-network
+    depends_on:
+      veterinarian-db:
+        condition: service_healthy
+      user-service:
+        condition: service_healthy
+  appointment-db:
+    image: postgres:17-alpine
+    container_name: petcare-appointment-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: appointment_db
+      POSTGRES_USER: petcare
+      POSTGRES_PASSWORD: ${APPOINTMENT_DB_PASSWORD:?APPOINTMENT_DB_PASSWORD is required}
+    ports:
+    - 127.0.0.1:5437:5432
+    volumes:
+    - appointment_data:/var/lib/postgresql/data
+    healthcheck:
+      test:
+      - CMD-SHELL
+      - pg_isready -U petcare -d appointment_db
+      interval: 5s
+      timeout: 5s
+      retries: 5
+    networks:
+    - appointment-db-network
+  appointment-service:
+    build:
+      context: ./appointment-service
+      dockerfile: Dockerfile
+    container_name: petcare-appointment-service
+    restart: unless-stopped
+    ports:
+    - 127.0.0.1:8004:8004
+    environment:
+      ASPNETCORE_ENVIRONMENT: Production
+      ConnectionStrings__DefaultConnection: Host=appointment-db;Port=5432;Database=appointment_db;Username=petcare;Password=${APPOINTMENT_DB_PASSWORD:?APPOINTMENT_DB_PASSWORD
+        is required}
+      Services__VeterinarianService: http://veterinarian-service:8003
+      Services__PetService: http://pet-service:8002
+      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET is required}
+      JWT_ISSUER: ${JWT_ISSUER:-petcare-user-service}
+      JWT_AUDIENCE: ${JWT_AUDIENCE:-petcare-api}
+    depends_on:
+      appointment-db:
+        condition: service_healthy
+      pet-service:
+        condition: service_healthy
+      veterinarian-service:
+        condition: service_started
+    networks:
+    - appointment-db-network
+    - petcare-network
+  health-db:
+    image: postgres:17-alpine
+    container_name: petcare-health-db
+    environment:
+      POSTGRES_USER: health_user
+      POSTGRES_PASSWORD: ${HEALTH_DB_PASSWORD:?HEALTH_DB_PASSWORD is required}
+      POSTGRES_DB: health_db
+    ports:
+    - 127.0.0.1:5435:5432
+    volumes:
+    - health-data:/var/lib/postgresql/data
+    healthcheck:
+      test:
+      - CMD-SHELL
+      - pg_isready -U health_user -d health_db
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+    networks:
+    - health-db-network
+  health-service:
+    build:
+      context: ./health-service
+      dockerfile: Dockerfile
+    container_name: petcare-health-service
+    ports:
+    - 8005:8005
+    environment:
+      DATABASE_URL: postgresql+psycopg://health_user:${HEALTH_DB_PASSWORD:?HEALTH_DB_PASSWORD is required}@health-db:5432/health_db
+      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET is required}
+      JWT_ISSUER: ${JWT_ISSUER:-petcare-user-service}
+      JWT_AUDIENCE: ${JWT_AUDIENCE:-petcare-api}
+      PET_SERVICE_URL: http://pet-service:8002
+    healthcheck:
+      test:
+      - CMD
+      - python
+      - -c
+      - import urllib.request; urllib.request.urlopen('http://127.0.0.1:8005/', timeout=5)
+      interval: 15s
+      timeout: 10s
+      retries: 5
+      start_period: 20s
+    depends_on:
+      health-db:
+        condition: service_healthy
+      pet-service:
+        condition: service_healthy
+    restart: unless-stopped
+    networks:
+    - petcare-network
+    - health-db-network
+  frontend-api:
+    build:
+      context: ./frontend-api
+      dockerfile: Dockerfile
+    container_name: petcare-frontend-api
+    restart: unless-stopped
+    ports:
+    - 127.0.0.1:8000:8000
+    environment:
+      PORT: 8000
+      NODE_ENV: production
+      FRONTEND_URL: http://localhost:5173
+      USER_SERVICE_URL: http://user-service:8001
+      PET_SERVICE_URL: http://pet-service:8002
+      VETERINARIAN_SERVICE_URL: http://veterinarian-service:8003
+      APPOINTMENT_SERVICE_URL: http://appointment-service:8004
+      HEALTH_SERVICE_URL: http://health-service:8005
+    networks:
+    - petcare-network
+    healthcheck:
+      test:
+      - CMD
+      - node
+      - -e
+      - 'fetch(''http://127.0.0.1:8000/health'').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))'
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    depends_on:
+      user-service:
+        condition: service_healthy
+      pet-service:
+        condition: service_healthy
+      health-service:
+        condition: service_healthy
+      veterinarian-service:
+        condition: service_started
+      appointment-service:
+        condition: service_started
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+      args:
+        VITE_API_URL: /api
+    container_name: petcare-frontend
+    restart: unless-stopped
+    ports:
+    - 127.0.0.1:5173:80
+    networks:
+    - petcare-network
+    healthcheck:
+      test:
+      - CMD
+      - wget
+      - -q
+      - --spider
+      - http://127.0.0.1/health
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    depends_on:
+      frontend-api:
+        condition: service_healthy
+volumes:
+  user_db_data:
+    name: ${USER_DB_DATA_VOLUME:-user-service_user_db_data}
+    external: true
+  pet_db_data:
+    name: ${PET_DB_DATA_VOLUME:-pet-service_pet_db_data}
+    external: true
+  veterinarian_data:
+    name: petcare_veterinarian_data
+    external: true
+  appointment_data:
+    name: petcare_appointment_data
+    external: true
+  health-data:
+    external: true
+    name: petcare-health-data
+networks:
+  petcare-network:
+    external: true
+  user-db-network:
+    driver: bridge
+  pet-db-network:
+    driver: bridge
+  veterinarian-db-network:
+    driver: bridge
+  appointment-db-network:
+    driver: bridge
+  health-db-network:
+    driver: bridge
